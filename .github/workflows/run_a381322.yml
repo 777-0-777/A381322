@@ -11,6 +11,10 @@ on:
         description: "Clique size K"
         required: true
         default: "15"
+      min_max:
+        description: "Skip maxima <= min_max"
+        required: true
+        default: "0"
 
 jobs:
   search:
@@ -41,7 +45,7 @@ jobs:
 
       - name: Run class (${{ matrix.c4 }} mod 4, ${{ matrix.c3 }} mod 3)
         run: |
-          ./fast_a381322_n15 "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" "${{ matrix.c4 }}" "${{ matrix.c3 }}" | tee "result_${{ matrix.c4 }}_${{ matrix.c3 }}.txt"
+          ./fast_a381322_n15 "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" "${{ matrix.c4 }}" "${{ matrix.c3 }}" "${{ github.event.inputs.min_max }}" | tee "result_${{ matrix.c4 }}_${{ matrix.c3 }}.txt"
 
       - name: Upload class result
         uses: actions/upload-artifact@v4
