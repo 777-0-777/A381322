@@ -1,0 +1,107 @@
+name: Search OEIS A381322
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Upper limit L"
+        required: true
+        default: "550000"
+      target:
+        description: "Clique size K"
+        required: true
+        default: "15"
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - c4: 1
+            c3: 1
+          - c4: 1
+            c3: 2
+          - c4: 3
+            c3: 1
+          - c4: 3
+            c3: 2
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile
+        run: |
+          g++ --version
+          nproc
+          g++ -O3 -march=native -fopenmp fast_a381322_n15.cpp -o fast_a381322_n15
+
+      - name: Run class (${{ matrix.c4 }} mod 4, ${{ matrix.c3 }} mod 3)
+        run: |
+          ./fast_a381322_n15 "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" "${{ matrix.c4 }}" "${{ matrix.c3 }}" | tee "result_${{ matrix.c4 }}_${{ matrix.c3 }}.txt"
+
+      - name: Upload class result
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.c4 }}-${{ matrix.c3 }}
+          path: result_${{ matrix.c4 }}_${{ matrix.c3 }}.txt
+
+  summarize:
+    needs: search
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all class results
+        uses: actions/download-artifact@v4
+        with:
+          path: results
+
+      - name: Combine and verify global optimum
+        run: |
+          python3 - << 'PY'
+          import glob, math, re
+
+          def is_prime(n):
+              if n < 2:
+                  return False
+              if n % 2 == 0:
+                  return n == 2
+              for d in range(3, math.isqrt(n) + 1, 2):
+                  if n % d == 0:
+                      return False
+              return True
+
+          def verify_set(nums, target):
+              assert len(nums) == target and nums == sorted(set(nums)), f"Bad size/order: {nums}"
+              assert all(is_prime(x) for x in nums), f"Non-prime element in {nums}"
+              for i in range(len(nums)):
+                  for j in range(i + 1, len(nums)):
+                      s = nums[i] + nums[j]
+                      assert s % 2 == 0 and is_prime(s // 2), f"Bad midpoint for ({nums[i]}, {nums[j]})"
+
+          target = int("${{ github.event.inputs.target }}")
+          sets_by_max = {}
+          for path in sorted(glob.glob("results/**/*.txt", recursive=True)):
+              with open(path) as f:
+                  text = f.read()
+              print(f"=== {path} ===")
+              print(text.strip())
+              print()
+              for m in re.finditer(r"FOUND \(max = (\d+)\): \{([^}]+)\}", text):
+                  mx = int(m.group(1))
+                  nums = tuple(int(x.strip()) for x in m.group(2).split(","))
+                  sets_by_max.setdefault(mx, set()).add(nums)
+
+          if not sets_by_max:
+              print("No solutions found within the limit.")
+          else:
+              best = min(sets_by_max)
+              sols = sorted(sets_by_max[best])
+              for nums in sols:
+                  verify_set(list(nums), target)
+              print(f"GLOBAL BEST MAX: {best} (count = {len(sols)}, verified OK)")
+              for nums in sols:
+                  print("{" + ", ".join(map(str, nums)) + "}")
+          PY
