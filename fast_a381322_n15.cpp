@@ -9,6 +9,7 @@ int main(int argc, char** argv) {
     int K = (argc > 2) ? atoi(argv[2]) : 15;
     int only_c4 = (argc > 3) ? atoi(argv[3]) : 0;
     int only_c3 = (argc > 4) ? atoi(argv[4]) : 0;
+    int min_max = (argc > 5) ? atoi(argv[5]) : 0;
 
     auto t0 = chrono::steady_clock::now();
 
@@ -52,6 +53,7 @@ int main(int argc, char** argv) {
 
             #pragma omp parallel for schedule(dynamic, 1)
             for (int v = 0; v < n; ++v) {
+                if (V[v] <= min_max) continue;
                 if (V[v] > best_max.load(memory_order_relaxed)) continue;
 
                 B P;
