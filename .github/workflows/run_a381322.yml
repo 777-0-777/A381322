@@ -26,9 +26,6 @@ on:
 
 jobs:
   search:
-    if: >-
-      (github.event.inputs.only_c4 == '0' || github.event.inputs.only_c4 == format('{0}', matrix.c4)) &&
-      (github.event.inputs.only_c3 == '0' || github.event.inputs.only_c3 == format('{0}', matrix.c3))
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
@@ -45,20 +42,37 @@ jobs:
             c3: 2
 
     steps:
+      - name: Check class filter
+        id: filter
+        run: |
+          ONLY_C4="${{ github.event.inputs.only_c4 }}"
+          ONLY_C3="${{ github.event.inputs.only_c3 }}"
+          if { [ "$ONLY_C4" = "0" ] || [ "$ONLY_C4" = "${{ matrix.c4 }}" ]; } && \
+             { [ "$ONLY_C3" = "0" ] || [ "$ONLY_C3" = "${{ matrix.c3 }}" ]; }; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped class (${{ matrix.c4 }}, ${{ matrix.c3 }})"
+          fi
+
       - name: Checkout repository
+        if: steps.filter.outputs.run == 'true'
         uses: actions/checkout@v4
 
       - name: Compile
+        if: steps.filter.outputs.run == 'true'
         run: |
           g++ --version
           nproc
           g++ -O3 -march=native -fopenmp fast_a381322_n15.cpp -o fast_a381322_n15
 
       - name: Run class (${{ matrix.c4 }} mod 4, ${{ matrix.c3 }} mod 3)
+        if: steps.filter.outputs.run == 'true'
         run: |
           ./fast_a381322_n15 "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" "${{ matrix.c4 }}" "${{ matrix.c3 }}" "${{ github.event.inputs.min_max }}" | tee "result_${{ matrix.c4 }}_${{ matrix.c3 }}.txt"
 
       - name: Upload class result
+        if: steps.filter.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: result-${{ matrix.c4 }}-${{ matrix.c3 }}
