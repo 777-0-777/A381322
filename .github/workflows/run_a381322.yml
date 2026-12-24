@@ -6,7 +6,7 @@ on:
       limit:
         description: "Upper limit L"
         required: true
-        default: "550000"
+        default: "945000"
       target:
         description: "Clique size K"
         required: true
@@ -14,10 +14,21 @@ on:
       min_max:
         description: "Skip maxima <= min_max"
         required: true
+        default: "890000"
+      only_c4:
+        description: "Run only c4 (1 or 3), or 0 for all"
+        required: true
+        default: "0"
+      only_c3:
+        description: "Run only c3 (1 or 2), or 0 for all"
+        required: true
         default: "0"
 
 jobs:
   search:
+    if: >-
+      (github.event.inputs.only_c4 == '0' || github.event.inputs.only_c4 == format('{0}', matrix.c4)) &&
+      (github.event.inputs.only_c3 == '0' || github.event.inputs.only_c3 == format('{0}', matrix.c3))
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
