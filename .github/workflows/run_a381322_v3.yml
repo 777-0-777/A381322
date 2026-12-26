@@ -1,0 +1,136 @@
+name: Search OEIS A381322 (v3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Upper limit L"
+        required: true
+        default: "193937"
+      target:
+        description: "Clique size K"
+        required: true
+        default: "14"
+      min_max:
+        description: "Skip maxima <= min_max"
+        required: true
+        default: "0"
+      only_c4:
+        description: "Run only c4 (1 or 3), or 0 for all"
+        required: true
+        default: "0"
+      only_c3:
+        description: "Run only c3 (1 or 2), or 0 for all"
+        required: true
+        default: "0"
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - c4: 1
+            c3: 1
+          - c4: 1
+            c3: 2
+          - c4: 3
+            c3: 1
+          - c4: 3
+            c3: 2
+
+    steps:
+      - name: Check class filter
+        id: filter
+        run: |
+          ONLY_C4="${{ github.event.inputs.only_c4 }}"
+          ONLY_C3="${{ github.event.inputs.only_c3 }}"
+          if { [ "$ONLY_C4" = "0" ] || [ "$ONLY_C4" = "${{ matrix.c4 }}" ]; } && \
+             { [ "$ONLY_C3" = "0" ] || [ "$ONLY_C3" = "${{ matrix.c3 }}" ]; }; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped class (${{ matrix.c4 }}, ${{ matrix.c3 }})"
+          fi
+
+      - name: Checkout repository
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+
+      - name: Compile v3
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          g++ --version
+          nproc
+          g++ -O3 -march=native -fopenmp fast_a381322_n15_v3.cpp -o fast_a381322_n15_v3
+
+      - name: Run v3 class (${{ matrix.c4 }} mod 4, ${{ matrix.c3 }} mod 3)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          ./fast_a381322_n15_v3 "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" "${{ matrix.c4 }}" "${{ matrix.c3 }}" "${{ github.event.inputs.min_max }}" | tee "result_v3_${{ matrix.c4 }}_${{ matrix.c3 }}.txt"
+
+      - name: Upload class result
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-v3-${{ matrix.c4 }}-${{ matrix.c3 }}
+          path: result_v3_${{ matrix.c4 }}_${{ matrix.c3 }}.txt
+
+  summarize:
+    needs: search
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all class results
+        uses: actions/download-artifact@v4
+        with:
+          path: results
+
+      - name: Combine and verify global optimum
+        run: |
+          python3 - << 'PY'
+          import glob, math, re
+
+          def is_prime(n):
+              if n < 2:
+                  return False
+              if n % 2 == 0:
+                  return n == 2
+              for d in range(3, math.isqrt(n) + 1, 2):
+                  if n % d == 0:
+                      return False
+              return True
+
+          def verify_set(nums, target):
+              assert len(nums) == target and nums == sorted(set(nums)), f"Bad size/order: {nums}"
+              assert all(is_prime(x) for x in nums), f"Non-prime element in {nums}"
+              for i in range(len(nums)):
+                  for j in range(i + 1, len(nums)):
+                      s = nums[i] + nums[j]
+                      assert s % 2 == 0 and is_prime(s // 2), f"Bad midpoint for ({nums[i]}, {nums[j]})"
+
+          target = int("${{ github.event.inputs.target }}")
+          sets_by_max = {}
+          for path in sorted(glob.glob("results/**/*.txt", recursive=True)):
+              with open(path) as f:
+                  text = f.read()
+              print(f"=== {path} ===")
+              print(text.strip())
+              print()
+              for m in re.finditer(r"FOUND \(max = (\d+)\): \{([^}]+)\}", text):
+                  mx = int(m.group(1))
+                  nums = tuple(int(x.strip()) for x in m.group(2).split(","))
+                  sets_by_max.setdefault(mx, set()).add(nums)
+
+          if not sets_by_max:
+              print("No solutions found within the limit.")
+          else:
+              best = min(sets_by_max)
+              sols = sorted(sets_by_max[best])
+              for nums in sols:
+                  verify_set(list(nums), target)
+              print(f"GLOBAL BEST MAX: {best} (count = {len(sols)}, verified OK)")
+              for nums in sols:
+                  print("{" + ", ".join(map(str, nums)) + "}")
+          PY
