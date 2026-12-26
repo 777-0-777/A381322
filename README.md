@@ -1,4 +1,4 @@
-# OEIS A381322 — Exhaustive Clique Search
+# OEIS A381322 – Exhaustive Clique Search
 
 Exact Tomita / MCQ maximum-clique search for OEIS sequence **A381322**: smallest maximum prime `M` among `n`-element sets of odd primes such that `(p + q) / 2` is prime for every distinct pair `p, q` in the set.
 
@@ -6,7 +6,7 @@ Exact Tomita / MCQ maximum-clique search for OEIS sequence **A381322**: smallest
 
 - **`a(14) = 193937`** (unique optimal 14-element set, `count = 1`):
   `{809, 2837, 8117, 9137, 14057, 19037, 19709, 39929, 60617, 63389, 102797, 152657, 171929, 193937}`
-- **`a(15) > 1060000`** (no 15-element set exists with maximum prime `<= 1060000`).
+- **`a(15) > 1111111`** (no 15-element set exists with maximum prime `<= 1111111`).
 
 ## Method
 
