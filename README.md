@@ -16,8 +16,8 @@ Exact Tomita / MCQ maximum-clique search for OEIS sequence **A381322**: smallest
 
 ## Files
 
-- `fast_a381322_n15.cpp` — C++17 / OpenMP exact clique solver (`LocalSolver`).
-- `.github/workflows/run_a381322.yml` — GitHub Actions workflow running the 4 residue classes in parallel and verifying any solution independently in Python.
+- `fast_a381322_n15.cpp` – C++17 / OpenMP exact clique solver (`LocalSolver`).
+- `.github/workflows/run_a381322.yml` – GitHub Actions workflow running the 4 residue classes in parallel and verifying any solution independently in Python.
 
 ## Build and Run
 
