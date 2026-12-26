@@ -1,0 +1,41 @@
+name: Hunt Upper Bound OEIS A381322 (Hybrid v3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Upper limit L to sample primes up to"
+        required: true
+        default: "6000000"
+      target:
+        description: "Clique size K"
+        required: true
+        default: "15"
+      restarts:
+        description: "Hybrid restarts per thread per class"
+        required: true
+        default: "350000"
+
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile hybrid hunter v3
+        run: |
+          g++ --version
+          nproc
+          g++ -O3 -march=native -fopenmp hunt_a381322_ub_v3.cpp -o hunt_a381322_ub_v3
+
+      - name: Run hybrid bitset + exact finisher hunter
+        run: |
+          ./hunt_a381322_ub_v3 "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" "${{ github.event.inputs.restarts }}" | tee upper_bound_v3_result.txt
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: upper-bound-v3-result
+          path: upper_bound_v3_result.txt
