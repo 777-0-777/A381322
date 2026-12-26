@@ -6,6 +6,7 @@
 #include <iostream>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _OPENMP
@@ -51,10 +52,16 @@ static bool verify_clique(const std::vector<uint32_t>& s,
     return true;
 }
 
-// Greedy maximum-clique extension starting from an existing clique (e.g., the
-// known 14-clique a(14) = 193937 or any 12..14-clique discovered along the way).
-// Checking all primes p <= extend_limit against a fixed K-1 clique takes only
-// milliseconds because every candidate p must pass K-1 prime-midpoint checks!
+static uint64_t hash_sorted_ints(const std::vector<int>& v) {
+    uint64_t h = 0x243F6A8885A308D3ULL;
+    for (int x : v) {
+        uint64_t k = static_cast<uint64_t>(x) + 0x9E3779B97F4A7C15ULL;
+        h ^= splitmix64(k);
+        h *= 0xD6E8FEB86659FD93ULL;
+    }
+    return h;
+}
+
 static void scan_extensions_of_clique(const std::vector<uint32_t>& base,
                                       int target,
                                       uint32_t extend_limit,
@@ -64,51 +71,50 @@ static void scan_extensions_of_clique(const std::vector<uint32_t>& base,
     if (static_cast<int>(base.size()) != target - 1) return;
     uint32_t c4 = base[0] & 3U;
     uint32_t c3 = base[0] % 3U;
-    // If base starts with 3, take residue mod 3 from base[1].
     if (base[0] == 3 && base.size() >= 2) {
         c4 = base[1] & 3U;
         c3 = base[1] % 3U;
     }
 
-    uint32_t start_p = base.back() + 2;
-    for (uint32_t p = start_p; p <= extend_limit; p += 2) {
-        if (p >= global_best.load(std::memory_order_relaxed)) break;
-        if (!prime_sieve[p]) continue;
+    uint32_t cap = std::min(extend_limit, global_best.load(std::memory_order_relaxed) - 1);
+    for (uint32_t p = 5; p <= cap; p += 2) {
         if ((p & 3U) != c4 || (p % 3U) != c3) continue;
+        if (!prime_sieve[p]) continue;
+        bool dup = false;
         bool ok = true;
         for (uint32_t b : base) {
+            if (b == p) {
+                dup = true;
+                break;
+            }
             if (!prime_sieve[(b + p) >> 1]) {
                 ok = false;
                 break;
             }
         }
-        if (ok) {
-            std::vector<uint32_t> sol = base;
-            sol.push_back(p);
-            std::sort(sol.begin(), sol.end());
-            uint32_t mx = sol.back();
-            if (verify_clique(sol, target, prime_sieve)) {
-                std::lock_guard<std::mutex> lk(io_mtx);
-                if (mx < global_best.load(std::memory_order_relaxed)) {
-                    global_best.store(mx, std::memory_order_relaxed);
-                    std::cout << "FOUND EXTENSION (max = " << mx << "): {";
-                    for (size_t i = 0; i < sol.size(); ++i) {
-                        if (i > 0) std::cout << ", ";
-                        std::cout << sol[i];
-                    }
-                    std::cout << "}\n" << std::flush;
+        if (dup || !ok) continue;
+
+        std::vector<uint32_t> sol = base;
+        sol.push_back(p);
+        std::sort(sol.begin(), sol.end());
+        uint32_t mx = sol.back();
+        if (verify_clique(sol, target, prime_sieve)) {
+            std::lock_guard<std::mutex> lk(io_mtx);
+            if (mx < global_best.load(std::memory_order_relaxed)) {
+                global_best.store(mx, std::memory_order_relaxed);
+                cap = std::min(extend_limit, mx - 1);
+                std::cout << "FOUND (max = " << mx << ") [class ("
+                          << c4 << " mod 4, " << c3 << " mod 3)]: {";
+                for (size_t i = 0; i < sol.size(); ++i) {
+                    if (i > 0) std::cout << ", ";
+                    std::cout << sol[i];
                 }
+                std::cout << "}\n" << std::flush;
             }
-            break;
         }
     }
 }
 
-// Deterministic/randomized beam search over a residue class mod 12 up to graph_limit:
-// keeps the top `beam_width` cliques by surviving common-neighborhood size at each
-// depth 1..target-1, and tests EVERY surviving (target-1)-clique (and (target-2)-clique)
-// for direct extensions all the way up to `extend_limit` (e.g. 200,000,000)!
-// This finds genuine 15-cliques almost instantaneously.
 static void beam_hunt_class(uint32_t graph_limit,
                             uint32_t extend_limit,
                             int target,
@@ -156,7 +162,6 @@ static void beam_hunt_class(uint32_t graph_limit,
         return G.data() + static_cast<size_t>(u) * static_cast<size_t>(words);
     };
 
-    // Rank vertices by degree inside G and seed the beam with the highest-degree hubs.
     std::vector<std::pair<int, int>> deg_idx(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         const uint64_t* ri = row_ptr(i);
@@ -168,8 +173,8 @@ static void beam_hunt_class(uint32_t graph_limit,
 
     struct State {
         int score;
-        std::vector<int> verts;
-        std::vector<uint64_t> mask;
+        std::vector<int> verts; // always kept sorted
+        std::vector<uint64_t> mask; // FULL common neighborhood (all indices 0..n-1)
     };
 
     int init_k = std::min(n, beam_width);
@@ -182,10 +187,6 @@ static void beam_hunt_class(uint32_t graph_limit,
         st.verts = {u};
         const uint64_t* ru = row_ptr(u);
         st.mask.assign(ru, ru + words);
-        // Restrict future additions to indices > u so each clique is unique.
-        for (int w = 0; w < (u >> 6); ++w) st.mask[static_cast<size_t>(w)] = 0;
-        int bit = u & 63;
-        st.mask[static_cast<size_t>(u >> 6)] &= (~uint64_t{0} << bit) & ~(uint64_t{1} << bit);
         beam.push_back(std::move(st));
     }
 
@@ -195,12 +196,11 @@ static void beam_hunt_class(uint32_t graph_limit,
             int parent;
             int add_v;
         };
-        std::vector<std::vector<Cand>> local_cands;
         int nthreads = 1;
         #ifdef _OPENMP
         nthreads = omp_get_max_threads();
         #endif
-        local_cands.resize(static_cast<size_t>(nthreads));
+        std::vector<std::vector<Cand>> local_cands(static_cast<size_t>(nthreads));
 
         #pragma omp parallel
         {
@@ -231,22 +231,20 @@ static void beam_hunt_class(uint32_t graph_limit,
                 }
                 if (avail.empty()) continue;
 
-                // Evaluate up to 48 candidate extensions per beam state (all of them if <= 48).
-                int tries = std::min<int>(48, static_cast<int>(avail.size()));
+                int tries = std::min<int>(64, static_cast<int>(avail.size()));
+                int min_needed = (depth == target - 2) ? 0 : (target - 2 - depth);
                 for (int t = 0; t < tries; ++t) {
                     int v;
-                    if (static_cast<int>(avail.size()) <= 48) {
+                    if (static_cast<int>(avail.size()) <= 64) {
                         v = avail[static_cast<size_t>(t)];
                     } else {
                         v = avail[static_cast<size_t>(splitmix64(rng) % avail.size())];
                     }
                     const uint64_t* rv = row_ptr(v);
                     int cnt = 0;
-                    for (int w = v >> 6; w < words; ++w) {
+                    for (int w = 0; w < words; ++w) {
                         cnt += __builtin_popcountll(st.mask[static_cast<size_t>(w)] & rv[w]);
                     }
-                    // At depth == target - 2 we only need 14-cliques ready to extend to extend_limit.
-                    int min_needed = (depth == target - 2) ? 0 : (target - 2 - depth);
                     if (cnt >= min_needed) {
                         out.push_back({cnt, bi, v});
                     }
@@ -265,29 +263,75 @@ static void beam_hunt_class(uint32_t graph_limit,
         std::sort(all_cands.begin(), all_cands.end(),
                   [](const Cand& a, const Cand& b) { return a.score > b.score; });
 
-        int keep = std::min<int>(beam_width, static_cast<int>(all_cands.size()));
+        std::unordered_set<uint64_t> seen;
+        seen.reserve(static_cast<size_t>(beam_width) * 2 + 16);
         std::vector<State> next_beam;
-        next_beam.reserve(static_cast<size_t>(keep));
-        for (int i = 0; i < keep; ++i) {
-            const Cand& c = all_cands[static_cast<size_t>(i)];
+        next_beam.reserve(static_cast<size_t>(beam_width));
+        std::vector<int> tmp_verts;
+
+        for (const Cand& c : all_cands) {
+            if (static_cast<int>(next_beam.size()) >= beam_width) break;
             const State& parent = beam[static_cast<size_t>(c.parent)];
+            tmp_verts = parent.verts;
+            auto it = std::lower_bound(tmp_verts.begin(), tmp_verts.end(), c.add_v);
+            if (it != tmp_verts.end() && *it == c.add_v) continue;
+            tmp_verts.insert(it, c.add_v);
+
+            uint64_t h = hash_sorted_ints(tmp_verts);
+            if (!seen.insert(h).second) continue;
+
             State ns;
             ns.score = c.score;
-            ns.verts = parent.verts;
-            ns.verts.push_back(c.add_v);
-            ns.mask.assign(static_cast<size_t>(words), 0);
+            ns.verts = std::move(tmp_verts);
+            ns.mask.resize(static_cast<size_t>(words));
             const uint64_t* rv = row_ptr(c.add_v);
-            for (int w = c.add_v >> 6; w < words; ++w) {
+            for (int w = 0; w < words; ++w) {
                 ns.mask[static_cast<size_t>(w)] = parent.mask[static_cast<size_t>(w)] & rv[w];
             }
-            int bit = c.add_v & 63;
-            ns.mask[static_cast<size_t>(c.add_v >> 6)] &= (~uint64_t{0} << bit) & ~(uint64_t{1} << bit);
             next_beam.push_back(std::move(ns));
         }
+
         beam.swap(next_beam);
         std::cout << "  class (" << c4 << "," << c3 << ") depth=" << (depth + 1)
                   << " | beam=" << beam.size()
-                  << " | top common_nbrs=" << beam[0].score << "\n" << std::flush;
+                  << " | top common_nbrs=" << (beam.empty() ? 0 : beam[0].score)
+                  << "\n" << std::flush;
+
+        // If any clique at depth == target - 1 already has common_nbrs >= 1 inside G,
+        // we IMMEDIATELY have a verified 15-clique <= graph_limit!
+        if (depth + 1 == target - 1) {
+            for (const State& st : beam) {
+                if (st.score <= 0) break;
+                for (int w = 0; w < words; ++w) {
+                    uint64_t x = st.mask[static_cast<size_t>(w)];
+                    while (x != 0) {
+                        int tz = __builtin_ctzll(x);
+                        x &= x - 1;
+                        int extra = (w << 6) + tz;
+                        std::vector<uint32_t> sol;
+                        sol.reserve(static_cast<size_t>(target));
+                        for (int idx : st.verts) sol.push_back(V[static_cast<size_t>(idx)]);
+                        sol.push_back(V[static_cast<size_t>(extra)]);
+                        std::sort(sol.begin(), sol.end());
+                        uint32_t mx = sol.back();
+                        if (mx < global_best.load(std::memory_order_relaxed) &&
+                            verify_clique(sol, target, prime_sieve)) {
+                            std::lock_guard<std::mutex> lk(io_mtx);
+                            if (mx < global_best.load(std::memory_order_relaxed)) {
+                                global_best.store(mx, std::memory_order_relaxed);
+                                std::cout << "FOUND IN-GRAPH (max = " << mx << ") [class ("
+                                          << c4 << " mod 4, " << c3 << " mod 3)]: {";
+                                for (size_t i = 0; i < sol.size(); ++i) {
+                                    if (i > 0) std::cout << ", ";
+                                    std::cout << sol[i];
+                                }
+                                std::cout << "}\n" << std::flush;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (beam.empty()) return;
@@ -320,17 +364,6 @@ int main(int argc, char** argv) {
     std::atomic<uint32_t> global_best(extend_limit + 1);
     std::mutex io_mtx;
 
-    // Step 1: Immediately scan direct extensions of the optimal 14-clique a(14) = 193937!
-    if (target == 15) {
-        std::vector<uint32_t> opt14 = {
-            809, 2837, 8117, 9137, 14057, 19037, 19709,
-            39929, 60617, 63389, 102797, 152657, 171929, 193937
-        };
-        std::cout << "Scanning direct extensions of a(14) clique up to " << extend_limit << "...\n" << std::flush;
-        scan_extensions_of_clique(opt14, 15, extend_limit, prime_sieve, global_best, io_mtx);
-    }
-
-    // Step 2: Beam-search hundreds of dense 14-cliques in each mod 12 class and extend them!
     const int classes[4][2] = {{1, 1}, {1, 2}, {3, 1}, {3, 2}};
     for (const auto& cl : classes) {
         beam_hunt_class(graph_limit, extend_limit, target, cl[0], cl[1],
