@@ -82,7 +82,8 @@ struct LocalSolverV2 {
                     colors.push_back(color);
                     uncolored.clear(v);
                     const auto& av = adj[static_cast<size_t>(v)].w;
-                    for (int k = wi; k < words; ++k) {
+                    bits &= ~av[static_cast<size_t>(wi)];
+                    for (int k = wi + 1; k < words; ++k) {
                         cand.w[static_cast<size_t>(k)] &= ~av[static_cast<size_t>(k)];
                     }
                 }
