@@ -1,0 +1,37 @@
+name: CRT Upper Bound OEIS A381322
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Upper limit L inside sum-free CRT subset (q <= 19)"
+        required: true
+        default: "30000000"
+      target:
+        description: "Clique size K"
+        required: true
+        default: "15"
+
+jobs:
+  crt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile exact CRT clique solver
+        run: |
+          g++ --version
+          nproc
+          g++ -O3 -march=native -fopenmp crt_a381322_ub.cpp -o crt_a381322_ub
+
+      - name: Run exact search in sum-free CRT subset
+        run: |
+          ./crt_a381322_ub "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" | tee crt_ub_result.txt
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: crt-ub-result
+          path: crt_ub_result.txt
