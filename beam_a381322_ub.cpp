@@ -62,23 +62,44 @@ static uint64_t hash_sorted_ints(const std::vector<int>& v) {
     return h;
 }
 
+static void record_solution(const std::vector<uint32_t>& raw,
+                            int target,
+                            int c4,
+                            int c3,
+                            const char* tag,
+                            const std::vector<uint8_t>& prime_sieve,
+                            std::atomic<uint32_t>& global_best,
+                            std::mutex& io_mtx) {
+    std::vector<uint32_t> sol = raw;
+    std::sort(sol.begin(), sol.end());
+    uint32_t mx = sol.back();
+    if (mx >= global_best.load(std::memory_order_relaxed)) return;
+    if (!verify_clique(sol, target, prime_sieve)) return;
+    std::lock_guard<std::mutex> lk(io_mtx);
+    if (mx < global_best.load(std::memory_order_relaxed)) {
+        global_best.store(mx, std::memory_order_relaxed);
+        std::cout << tag << " (max = " << mx << ") [class ("
+                  << c4 << " mod 4, " << c3 << " mod 3)]: {";
+        for (size_t i = 0; i < sol.size(); ++i) {
+            if (i > 0) std::cout << ", ";
+            std::cout << sol[i];
+        }
+        std::cout << "}\n" << std::flush;
+    }
+}
+
 static void scan_extensions_of_clique(const std::vector<uint32_t>& base,
                                       int target,
+                                      int c4,
+                                      int c3,
                                       uint32_t extend_limit,
                                       const std::vector<uint8_t>& prime_sieve,
                                       std::atomic<uint32_t>& global_best,
                                       std::mutex& io_mtx) {
     if (static_cast<int>(base.size()) != target - 1) return;
-    uint32_t c4 = base[0] & 3U;
-    uint32_t c3 = base[0] % 3U;
-    if (base[0] == 3 && base.size() >= 2) {
-        c4 = base[1] & 3U;
-        c3 = base[1] % 3U;
-    }
-
     uint32_t cap = std::min(extend_limit, global_best.load(std::memory_order_relaxed) - 1);
     for (uint32_t p = 5; p <= cap; p += 2) {
-        if ((p & 3U) != c4 || (p % 3U) != c3) continue;
+        if ((p & 3U) != static_cast<uint32_t>(c4) || (p % 3U) != static_cast<uint32_t>(c3)) continue;
         if (!prime_sieve[p]) continue;
         bool dup = false;
         bool ok = true;
@@ -93,25 +114,10 @@ static void scan_extensions_of_clique(const std::vector<uint32_t>& base,
             }
         }
         if (dup || !ok) continue;
-
         std::vector<uint32_t> sol = base;
         sol.push_back(p);
-        std::sort(sol.begin(), sol.end());
-        uint32_t mx = sol.back();
-        if (verify_clique(sol, target, prime_sieve)) {
-            std::lock_guard<std::mutex> lk(io_mtx);
-            if (mx < global_best.load(std::memory_order_relaxed)) {
-                global_best.store(mx, std::memory_order_relaxed);
-                cap = std::min(extend_limit, mx - 1);
-                std::cout << "FOUND (max = " << mx << ") [class ("
-                          << c4 << " mod 4, " << c3 << " mod 3)]: {";
-                for (size_t i = 0; i < sol.size(); ++i) {
-                    if (i > 0) std::cout << ", ";
-                    std::cout << sol[i];
-                }
-                std::cout << "}\n" << std::flush;
-            }
-        }
+        record_solution(sol, target, c4, c3, "FOUND EXTENSION", prime_sieve, global_best, io_mtx);
+        cap = std::min(extend_limit, global_best.load(std::memory_order_relaxed) - 1);
     }
 }
 
@@ -173,8 +179,8 @@ static void beam_hunt_class(uint32_t graph_limit,
 
     struct State {
         int score;
-        std::vector<int> verts; // always kept sorted
-        std::vector<uint64_t> mask; // FULL common neighborhood (all indices 0..n-1)
+        std::vector<int> verts;
+        std::vector<uint64_t> mask;
     };
 
     int init_k = std::min(n, beam_width);
@@ -189,6 +195,8 @@ static void beam_hunt_class(uint32_t graph_limit,
         st.mask.assign(ru, ru + words);
         beam.push_back(std::move(st));
     }
+
+    std::vector<std::vector<uint32_t>> collected_k_minus_1;
 
     for (int depth = 1; depth < target - 1 && !beam.empty(); ++depth) {
         struct Cand {
@@ -231,15 +239,15 @@ static void beam_hunt_class(uint32_t graph_limit,
                 }
                 if (avail.empty()) continue;
 
-                int tries = std::min<int>(64, static_cast<int>(avail.size()));
-                int min_needed = (depth == target - 2) ? 0 : (target - 2 - depth);
+                // When avail is small (depth >= 7), inspect ALL available neighbors!
+                int tries = (static_cast<int>(avail.size()) <= 96)
+                                ? static_cast<int>(avail.size())
+                                : 64;
+                int min_needed = (depth + 1 < target - 1) ? 1 : 0;
                 for (int t = 0; t < tries; ++t) {
-                    int v;
-                    if (static_cast<int>(avail.size()) <= 64) {
-                        v = avail[static_cast<size_t>(t)];
-                    } else {
-                        v = avail[static_cast<size_t>(splitmix64(rng) % avail.size())];
-                    }
+                    int v = (static_cast<int>(avail.size()) <= 96)
+                                ? avail[static_cast<size_t>(t)]
+                                : avail[static_cast<size_t>(splitmix64(rng) % avail.size())];
                     const uint64_t* rv = row_ptr(v);
                     int cnt = 0;
                     for (int w = 0; w < words; ++w) {
@@ -292,41 +300,32 @@ static void beam_hunt_class(uint32_t graph_limit,
         }
 
         beam.swap(next_beam);
-        std::cout << "  class (" << c4 << "," << c3 << ") depth=" << (depth + 1)
+        int cur_size = depth + 1;
+        std::cout << "  class (" << c4 << "," << c3 << ") depth=" << cur_size
                   << " | beam=" << beam.size()
                   << " | top common_nbrs=" << (beam.empty() ? 0 : beam[0].score)
                   << "\n" << std::flush;
 
-        // If any clique at depth == target - 1 already has common_nbrs >= 1 inside G,
-        // we IMMEDIATELY have a verified 15-clique <= graph_limit!
-        if (depth + 1 == target - 1) {
+        if (cur_size == target - 1) {
             for (const State& st : beam) {
-                if (st.score <= 0) break;
-                for (int w = 0; w < words; ++w) {
-                    uint64_t x = st.mask[static_cast<size_t>(w)];
-                    while (x != 0) {
-                        int tz = __builtin_ctzll(x);
-                        x &= x - 1;
-                        int extra = (w << 6) + tz;
-                        std::vector<uint32_t> sol;
-                        sol.reserve(static_cast<size_t>(target));
-                        for (int idx : st.verts) sol.push_back(V[static_cast<size_t>(idx)]);
-                        sol.push_back(V[static_cast<size_t>(extra)]);
-                        std::sort(sol.begin(), sol.end());
-                        uint32_t mx = sol.back();
-                        if (mx < global_best.load(std::memory_order_relaxed) &&
-                            verify_clique(sol, target, prime_sieve)) {
-                            std::lock_guard<std::mutex> lk(io_mtx);
-                            if (mx < global_best.load(std::memory_order_relaxed)) {
-                                global_best.store(mx, std::memory_order_relaxed);
-                                std::cout << "FOUND IN-GRAPH (max = " << mx << ") [class ("
-                                          << c4 << " mod 4, " << c3 << " mod 3)]: {";
-                                for (size_t i = 0; i < sol.size(); ++i) {
-                                    if (i > 0) std::cout << ", ";
-                                    std::cout << sol[i];
-                                }
-                                std::cout << "}\n" << std::flush;
-                            }
+                std::vector<uint32_t> base;
+                base.reserve(static_cast<size_t>(target - 1));
+                for (int idx : st.verts) base.push_back(V[static_cast<size_t>(idx)]);
+                std::sort(base.begin(), base.end());
+                collected_k_minus_1.push_back(base);
+
+                // Direct in-graph 15-cliques!
+                if (st.score > 0) {
+                    for (int w = 0; w < words; ++w) {
+                        uint64_t x = st.mask[static_cast<size_t>(w)];
+                        while (x != 0) {
+                            int tz = __builtin_ctzll(x);
+                            x &= x - 1;
+                            int extra = (w << 6) + tz;
+                            std::vector<uint32_t> sol = base;
+                            sol.push_back(V[static_cast<size_t>(extra)]);
+                            record_solution(sol, target, c4, c3, "FOUND IN-GRAPH",
+                                            prime_sieve, global_best, io_mtx);
                         }
                     }
                 }
@@ -334,28 +333,24 @@ static void beam_hunt_class(uint32_t graph_limit,
         }
     }
 
-    if (beam.empty()) return;
-    std::cout << "  class (" << c4 << "," << c3 << ") scanning " << beam.size()
-              << " cliques of size " << (target - 1)
-              << " for 15th prime up to " << extend_limit << "...\n" << std::flush;
+    if (collected_k_minus_1.empty()) return;
+    std::cout << "  class (" << c4 << "," << c3 << ") extending "
+              << collected_k_minus_1.size() << " cliques of size " << (target - 1)
+              << " up to " << extend_limit << "...\n" << std::flush;
 
     #pragma omp parallel for schedule(dynamic, 1)
-    for (int bi = 0; bi < static_cast<int>(beam.size()); ++bi) {
-        std::vector<uint32_t> base;
-        base.reserve(static_cast<size_t>(target - 1));
-        for (int idx : beam[static_cast<size_t>(bi)].verts) {
-            base.push_back(V[static_cast<size_t>(idx)]);
-        }
-        std::sort(base.begin(), base.end());
-        scan_extensions_of_clique(base, target, extend_limit, prime_sieve, global_best, io_mtx);
+    for (int i = 0; i < static_cast<int>(collected_k_minus_1.size()); ++i) {
+        scan_extensions_of_clique(collected_k_minus_1[static_cast<size_t>(i)],
+                                  target, c4, c3, extend_limit,
+                                  prime_sieve, global_best, io_mtx);
     }
 }
 
 int main(int argc, char** argv) {
-    uint32_t graph_limit = (argc >= 2) ? static_cast<uint32_t>(std::stoul(argv[1])) : 1500000U;
+    uint32_t graph_limit = (argc >= 2) ? static_cast<uint32_t>(std::stoul(argv[1])) : 4500000U;
     uint32_t extend_limit = (argc >= 3) ? static_cast<uint32_t>(std::stoul(argv[2])) : 120000000U;
     int target = (argc >= 4) ? std::stoi(argv[3]) : 15;
-    int beam_width = (argc >= 5) ? std::stoi(argv[4]) : 800;
+    int beam_width = (argc >= 5) ? std::stoi(argv[4]) : 5000;
 
     auto t0 = std::chrono::steady_clock::now();
     std::cout << "Building prime sieve up to " << extend_limit << "...\n" << std::flush;
