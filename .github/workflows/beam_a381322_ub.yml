@@ -1,0 +1,45 @@
+name: Beam Upper Bound OEIS A381322
+
+on:
+  workflow_dispatch:
+    inputs:
+      graph_limit:
+        description: "Build dense 14-cliques from primes <= graph_limit"
+        required: true
+        default: "1500000"
+      extend_limit:
+        description: "Scan 15th prime up to extend_limit"
+        required: true
+        default: "120000000"
+      target:
+        description: "Clique size K"
+        required: true
+        default: "15"
+      beam_width:
+        description: "Beam width (number of 14-cliques per class)"
+        required: true
+        default: "800"
+
+jobs:
+  beam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile beam hunter
+        run: |
+          g++ --version
+          nproc
+          g++ -O3 -march=native -fopenmp beam_a381322_ub.cpp -o beam_a381322_ub
+
+      - name: Run beam 14-clique builder + extension scanner
+        run: |
+          ./beam_a381322_ub "${{ github.event.inputs.graph_limit }}" "${{ github.event.inputs.extend_limit }}" "${{ github.event.inputs.target }}" "${{ github.event.inputs.beam_width }}" | tee beam_ub_result.txt
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: beam-ub-result
+          path: beam_ub_result.txt
