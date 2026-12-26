@@ -1,0 +1,41 @@
+name: Hunt Upper Bound OEIS A381322
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Upper limit L to sample primes up to"
+        required: true
+        default: "3000000"
+      target:
+        description: "Clique size K"
+        required: true
+        default: "15"
+      restarts:
+        description: "Local-search restarts per thread per class"
+        required: true
+        default: "4000"
+
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile hunter
+        run: |
+          g++ --version
+          nproc
+          g++ -O3 -march=native -fopenmp hunt_a381322_ub.cpp -o hunt_a381322_ub
+
+      - name: Run fast DLS clique hunter
+        run: |
+          ./hunt_a381322_ub "${{ github.event.inputs.limit }}" "${{ github.event.inputs.target }}" "${{ github.event.inputs.restarts }}" | tee upper_bound_result.txt
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: upper-bound-result
+          path: upper_bound_result.txt
